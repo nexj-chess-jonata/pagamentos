@@ -498,6 +498,8 @@ function estadoBackup(){
   let t = 'Tudo salvo', ruim = false;
   if (semRede){ t = D.pendente ? 'Sem internet: envia quando voltar' : 'Sem internet'; ruim = true; }
   else if (D.pendente) t = 'Salvando…';
+  else if (estadoPasta === 'pedir'){ t = 'Ligar o backup'; ruim = true; }
+  else if (estadoPasta === 'erro'){ t = 'Backup com problema'; ruim = true; }
   else if (est.contas.length && diasDesde(ultimaCopia()) > 7){ t = 'Faça uma cópia'; ruim = true; }
   b.textContent = t; b.classList.toggle('ruim', ruim);
 }
@@ -508,6 +510,68 @@ async function baixarCopia(){
   salvarArquivo(new Blob([copia()], {type:'application/json'}), `Copia dos pagamentos ${dia}.json`);
   try { localStorage.setItem(chaveCopia(), d.toISOString()); } catch {}
   estadoBackup(); if (est.aba === 'backup') desenharBackup();
+}
+/* backup automático no Drive: o computador grava uma cópia por dia numa pasta escolhida uma vez */
+const temPasta = 'showDirectoryPicker' in window && !window.PagamentosAndroid;
+let pastaBackup = null, estadoPasta = '', vezAuto = null;
+const nomeAuto = /^Copia automatica dos pagamentos (\d{4}-\d{2}-\d{2})\.json$/;
+function banco(){ return new Promise((ok, f) => { const r = indexedDB.open('pagamentos-local', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => ok(r.result); r.onerror = () => f(r.error); }); }
+async function guardarPasta(h){ try { const d = await banco(); await new Promise((ok, f) => { const x = d.transaction('k','readwrite'); x.objectStore('k').put(h, 'pasta:' + D.espaco.id); x.oncomplete = ok; x.onerror = () => f(x.error); }); } catch {} }
+async function lerPasta(){ try { const d = await banco(); return await new Promise(ok => { const r = d.transaction('k').objectStore('k').get('pasta:' + D.espaco.id); r.onsuccess = () => ok(r.result || null); r.onerror = () => ok(null); }); } catch { return null; } }
+async function iniciarPasta(){
+  if (!temPasta || !D.espaco) return;
+  pastaBackup = pastaBackup || await lerPasta();
+  if (!pastaBackup){ estadoPasta = ''; return estadoBackup(); }
+  const p = await pastaBackup.queryPermission({mode:'readwrite'}).catch(() => 'denied');
+  estadoPasta = p === 'granted' ? 'ok' : 'pedir';
+  if (estadoPasta === 'ok') agendarCopiaAuto(1000);
+  estadoBackup();
+}
+async function escolherPastaBackup(){
+  try {
+    pastaBackup = await window.showDirectoryPicker({id:'backup-pagamentos', mode:'readwrite'});
+    await guardarPasta(pastaBackup); estadoPasta = 'ok';
+    await copiaAuto();
+    if (estadoPasta === 'ok') avisar('Backup automático ligado.');
+  } catch(e){ if (e.name !== 'AbortError') falha(new Error('Não consegui usar essa pasta. Escolha outra.')); }
+  if (est.aba === 'backup') desenharBackup();
+}
+async function liberarPasta(){
+  const p = await pastaBackup.requestPermission({mode:'readwrite'}).catch(() => 'denied');
+  estadoPasta = p === 'granted' ? 'ok' : 'pedir';
+  if (estadoPasta === 'ok'){ await copiaAuto(); avisar('Backup automático ligado de novo.'); }
+  estadoBackup(); if (est.aba === 'backup') desenharBackup();
+}
+function agendarCopiaAuto(ms = 5000){ if (estadoPasta !== 'ok') return; clearTimeout(vezAuto); vezAuto = setTimeout(copiaAuto, ms); }
+async function copiaAuto(){
+  if (!pastaBackup || estadoPasta !== 'ok' || !D.espaco) return;
+  try {
+    const d = new Date(), dia = iso(d);
+    const f = await pastaBackup.getFileHandle(`Copia automatica dos pagamentos ${dia}.json`, {create:true});
+    const w = await f.createWritable(); await w.write(copia()); await w.close();
+    try { localStorage.setItem(chaveCopia(), d.toISOString()); localStorage.setItem('ultimaAuto:' + D.espaco.id, d.toISOString()); } catch {}
+    for await (const [n] of pastaBackup.entries()){   // guarda os últimos 60 dias
+      const m = n.match(nomeAuto); if (m && diasDesde(m[1] + 'T12:00:00') > 60) await pastaBackup.removeEntry(n).catch(() => {});
+    }
+    estadoPasta = 'ok';
+  } catch(e){ estadoPasta = e.name === 'NotAllowedError' || e.name === 'SecurityError' ? 'pedir' : 'erro'; }
+  estadoBackup();
+}
+function blocoAuto(){
+  if (!temPasta) return h('div',{class:'bloco'},h('h2',{},'Backup automático'),
+    h('p',{class:'sub'},'O backup automático no Drive é feito pelo computador. Aqui, use “Baixar cópia agora” quando quiser uma cópia extra.'));
+  let u = ''; try { u = localStorage.getItem('ultimaAuto:' + D.espaco.id) || ''; } catch {}
+  const quando = u ? `${br(iso(new Date(u)))} às ${new Date(u).toTimeString().slice(0,5)}` : '';
+  const conteudo = !pastaBackup ? [
+      h('p',{},'Escolha uma vez a pasta do Google Drive. Depois, sempre que o sistema estiver aberto neste computador, ele grava sozinho uma cópia por dia lá dentro e guarda os últimos 60 dias.'),
+      h('p',{class:'sub',style:'margin-top:6px'},'Sugestão: G:\\Meu Drive\\Backup Pagamentos da Semana. Se o navegador perguntar, permita a edição e escolha “Permitir em todas as visitas”.'),
+      h('div',{class:'linhaBt'},h('button',{class:'bt forte',onclick:escolherPastaBackup},'Escolher a pasta do Drive'))]
+    : estadoPasta === 'pedir' ? [
+      h('p',{class:'mau'},'O navegador pediu para confirmar o acesso à pasta. Clique no botão e permita, de preferência “em todas as visitas”.'),
+      h('div',{class:'linhaBt'},h('button',{class:'bt forte',onclick:liberarPasta},'Continuar o backup automático'),h('button',{class:'bt',onclick:escolherPastaBackup},'Trocar pasta'))]
+    : [h('p',{class:estadoPasta === 'erro' ? 'mau' : 'bom'}, estadoPasta === 'erro' ? 'Não consegui gravar na pasta. Confira se o Google Drive está aberto no computador, ou troque a pasta.' : `Ligado na pasta “${pastaBackup.name}”.` + (quando ? ` Última cópia: ${quando}.` : '')),
+      h('div',{class:'linhaBt'},h('button',{class:'bt',onclick:async()=>{ await copiaAuto(); if (estadoPasta === 'ok') avisar('Cópia gravada.'); desenharBackup(); }},'Gravar uma cópia agora'),h('button',{class:'bt',onclick:escolherPastaBackup},'Trocar pasta'))];
+  return h('div',{class:'bloco'},h('h2',{},'Backup automático no Drive'),conteudo);
 }
 function desenharBackup(){
   estadoBackup();
@@ -521,8 +585,9 @@ function desenharBackup(){
     h('div',{class:'bloco'},h('h2',{},'Seus lançamentos ficam na nuvem'),
       h('p',{},'Tudo o que você lança fica guardado no Firebase, do Google, e aparece em todos os aparelhos em que você entrar. Sem internet, o aplicativo continua funcionando e envia quando a conexão voltar.'),
       h('p',{class:semRede || D.pendente ? 'mau' : 'bom',style:'margin-top:8px'}, semRede ? 'Sem internet agora: o que você lançar fica guardado neste aparelho até a conexão voltar.' : D.pendente ? 'Enviando as últimas mudanças…' : 'Tudo enviado para a nuvem.')),
+    blocoAuto(),
     h('div',{class:'bloco'},h('h2',{},'Cópia de segurança'),
-      h('p',{},'Se alguém apagar algo sem querer, a nuvem apaga para todos. Por isso, baixe uma cópia toda semana e guarde no seu Google Drive. O arquivo também abre no programa do PC.'),
+      h('p',{},'Se alguém apagar algo sem querer, a nuvem apaga para todos. A cópia é o que permite voltar atrás. Use este botão para uma cópia extra quando quiser.'),
       h('p',{class:diasDesde(u) > 7 ? 'mau' : 'bom',style:'margin-top:8px'}, u ? `Última cópia baixada neste aparelho: ${br(iso(new Date(u)))}` : 'Nenhuma cópia baixada neste aparelho ainda.'),
       h('div',{class:'linhaBt'},h('button',{class:'bt forte',onclick:baixarCopia},'Baixar cópia agora'))),
     h('div',{class:'bloco'},h('h2',{},'Trazer lançamentos de um arquivo'),
@@ -660,6 +725,7 @@ async function aoEntrar(u){
   est.ini = D.espaco.iniciais || ''; pintarMarca();
   await carregar();
   $('#eu').textContent = est.eu.nome; $('.topo').hidden = false; irPara('semanas'); estadoBackup();
+  pastaBackup = null; estadoPasta = ''; iniciarPasta();
 }
 function minhaConta(){
   const dono = souDono(), eu = usuario().email.toLowerCase(), lista = h('div',{});
@@ -695,7 +761,7 @@ const ocupado = () => { const a = document.activeElement; return janela.open || 
 quandoMudar(qual => {
   if (!est.eu) return;
   if (qual === 'espaco' && est.ini !== (D.espaco.iniciais || '')){ est.ini = D.espaco.iniciais || ''; pintarMarca(); }
-  estadoBackup();
+  estadoBackup(); agendarCopiaAuto();
   if (!redesenhar){ redesenhar = true; setTimeout(tentarRedesenhar, 150); }
 });
 async function tentarRedesenhar(){
