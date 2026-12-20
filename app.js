@@ -96,6 +96,12 @@ function confirmar(titulo, txt, rotulo, fn){
 }
 const nomeArquivo = s => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
 function salvarArquivo(blob, nome){
+  // Dentro do aplicativo Android, quem salva na pasta Downloads é o próprio aplicativo.
+  if (window.PagamentosAndroid){
+    const r = new FileReader();
+    r.onload = () => window.PagamentosAndroid.salvar(nome, blob.type || 'application/octet-stream', String(r.result).split(',')[1]);
+    r.readAsDataURL(blob); return;
+  }
   const u = URL.createObjectURL(blob), a = h('a',{href:u,download:nome});
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
   avisar('Arquivo salvo na pasta Downloads.');
