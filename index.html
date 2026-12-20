@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#17324d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pagamentos">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icones/icone-180.png">
+<title>Sistema de Pagamentos</title>
+<link id="favicon" rel="icon" href="icones/icone-192.png">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<header class="topo" hidden>
+  <div class="marca" id="marca"></div>
+  <nav>
+    <button data-aba="semanas">Semanas</button>
+    <button data-aba="lembretes">Lembretes<span id="conta" class="conta" hidden></span></button>
+    <button data-aba="relatorios">Relatórios</button>
+    <button data-aba="backup">Backup</button>
+  </nav>
+  <button id="estadoBackup" class="estado"></button>
+  <button id="eu" class="estado" title="Minha conta"></button>
+</header>
+<div id="faixa" class="faixa" hidden></div>
+<main id="tela"></main>
+<div id="avisos" aria-live="polite"></div>
+<dialog id="janela"></dialog>
+<script src="lib/jspdf.umd.min.js" defer></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
