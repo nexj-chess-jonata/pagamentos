@@ -286,6 +286,7 @@ function desenharSemanas(){
       h('div',{}, h('h1',{},nomeSemana(s)), h('p',{class:'sub'}, s.titulo || `de ${diaTxt[dt(s.inicio).getDay()]} a ${diaTxt[dt(s.fim).getDay()]}`)),
       h('div',{class:'linhaBt'},
         h('button',{class:'bt',onclick:()=>editarSemana(s)},'Mudar datas'),
+        h('button',{class:'bt',onclick:()=>copiarSemana(s)},'Copiar semana'),
         h('button',{class:'bt',onclick:()=>baixar('/baixar/semana?tipo=pdf&id='+sx)},'Gerar PDF'),
         h('button',{class:'bt',onclick:()=>baixar('/baixar/semana?tipo=xlsx&id='+sx)},'Gerar Excel'))),
     h('div',{class:'rola'},h('table',{class:'grade'},
@@ -321,6 +322,63 @@ function editarAba(l){
       h('button',{type:'button',class:'bt',onclick:()=>janela.close()},'Cancelar'),h('button',{class:'bt forte'},l?'Salvar':'Criar aba'))));
   n.focus(); n.select();
 }
+/* copiar as contas de uma semana para outra (ex.: novembro para dezembro) */
+function maisMeses(x, n){
+  const d = dt(x), alvo = new Date(d.getFullYear(), d.getMonth() + n + 1, 0);
+  return iso(new Date(alvo.getFullYear(), alvo.getMonth(), Math.min(d.getDate(), alvo.getDate())));
+}
+const mesesEntre = (a, b) => (dt(b).getFullYear() - dt(a).getFullYear()) * 12 + dt(b).getMonth() - dt(a).getMonth();
+// "2 de 10" vira "3 de 10"; devolve null quando a parcela já era a última
+function proximaParcela(detalhe){
+  const m = detalhe.match(/(\d+)\s*(de|\/)\s*(\d+)/i);
+  if (!m) return detalhe;
+  const n = +m[1] + 1, total = +m[3];
+  if (n > total) return null;
+  return detalhe.slice(0, m.index) + `${n} ${m[2]} ${m[3]}` + detalhe.slice(m.index + m[0].length);
+}
+function copiarSemana(s){
+  const contas = contasDe(s.id);
+  if (!contas.length) return avisar('Esta semana ainda não tem contas para copiar.', {ruim:true});
+  const outras = ordenadas().filter(x => x.id !== s.id).reverse();
+  const novaIni = maisMeses(s.inicio, 1), novaFim = maisMeses(s.fim, 1);
+  const destino = h('select',{},
+    h('option',{value:'nova'},`Uma semana nova: ${nomeSemana({inicio:novaIni,fim:novaFim})}`),
+    outras.map(x => h('option',{value:x.id},nomeSemana(x))));
+  const a = h('input',{type:'date',value:novaIni}), b = h('input',{type:'date',value:novaFim});
+  const datas = h('div',{class:'par'},h('label',{class:'campo'},'Primeiro dia',a),h('label',{class:'campo'},'Último dia',b));
+  const mover = h('input',{type:'checkbox',checked:true}), valores = h('input',{type:'checkbox',checked:true}), parcelas = h('input',{type:'checkbox',checked:true});
+  const marcas = contas.map(c => { const x = h('input',{type:'checkbox',checked:true}); return [c, x, h('label',{class:'marcar',style:'margin:6px 0 0'},x,`${br(c.vencimento).slice(0,5)}  ${c.descricao}${c.detalhe?` (${c.detalhe})`:''}${c.valor===null?'':' · '+reais(c.valor)}`)]; });
+  const inicioDestino = () => destino.value === 'nova' ? a.value : est.semanas.find(x => x.id === destino.value).inicio;
+  const explica = h('p',{class:'sub',style:'margin-top:4px'});
+  const ver = () => { datas.hidden = destino.value !== 'nova'; const n = inicioDestino() ? mesesEntre(s.inicio, inicioDestino()) : 0; explica.textContent = n > 0 ? `Os vencimentos andam ${n === 1 ? '1 mês' : n + ' meses'} (${br(contas[0].vencimento).slice(0,5)} vira ${br(maisMeses(contas[0].vencimento, n)).slice(0,5)}).` : 'Os vencimentos ficam nas mesmas datas.'; };
+  destino.addEventListener('change',ver); a.addEventListener('change',()=>{ if (a.value) b.value = maisMeses(novaFim, mesesEntre(novaIni, a.value)); ver(); }); ver();
+  formConta(`Copiar ${nomeSemana(s,true)}`, 'As contas vão sem a data de pagamento, para você marcar quando pagar.', [
+    h('label',{class:'campo'},'Para onde',destino), datas,
+    h('label',{class:'marcar'},mover,'Passar os vencimentos para o mês da semana de destino'), explica,
+    h('label',{class:'marcar',style:'margin-top:8px'},valores,'Manter os valores (depois é só corrigir o que mudou)'),
+    h('label',{class:'marcar',style:'margin-top:8px'},parcelas,'Avançar as parcelas (2 de 10 vira 3 de 10; a última não é copiada)'),
+    h('div',{class:'sec',style:'margin-top:16px'},h('h2',{},'Quais contas'),h('div',{style:'max-height:190px;overflow:auto'},marcas.map(m=>m[2])))],
+    'Copiar', false, async()=>{
+      const escolhidas = marcas.filter(m => m[1].checked).map(m => m[0]);
+      if (!escolhidas.length) throw new Error('marque pelo menos uma conta');
+      let alvo;
+      if (destino.value === 'nova'){
+        alvo = await api('PUT','/api/semana',{id:'',inicio:a.value,fim:b.value,titulo:'',lista:s.lista});
+        poeEm(est.semanas, alvo);
+      } else alvo = est.semanas.find(x => x.id === destino.value);
+      const n = mover.checked ? mesesEntre(s.inicio, alvo.inicio) : 0;
+      let feitas = 0, ultimas = 0;
+      for (const c of escolhidas){
+        const detalhe = parcelas.checked ? proximaParcela(c.detalhe) : c.detalhe;
+        if (detalhe === null){ ultimas++; continue; }
+        poeEm(est.contas, await api('PUT','/api/conta',{id:'',semana:alvo.id,vencimento:maisMeses(c.vencimento,n),descricao:c.descricao,detalhe,pagamento:'',valor:valores.checked?c.valor:null}));
+        feitas++;
+      }
+      est.sel = alvo.id; est.ano = +alvo.inicio.slice(0,4); desenharSemanas(); estadoBackup();
+      avisar(`${plural(feitas,'conta copiada','contas copiadas')}` + (ultimas ? `. ${plural(ultimas,'parcela terminou','parcelas terminaram')} e não ${ultimas===1?'foi':'foram'} copiada${ultimas===1?'':'s'}.` : '.'));
+    });
+}
+
 function editarSemana(s){
   let ini, fim;
   if (s) [ini,fim] = [s.inicio,s.fim];
